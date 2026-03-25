@@ -1,24 +1,94 @@
 pub mod graph;
 pub mod model;
 pub mod parse;
+pub mod render;
 pub mod rules;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::model::Cluster;
+use crate::render::helm::HelmRenderOptions;
 use crate::rules::{Finding, Severity};
+
+#[derive(Debug, Clone, Eq, PartialEq, Default)]
+pub enum InputMode {
+    #[default]
+    Auto,
+    Manifests,
+    Helm,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CheckOptions {
+    pub input_mode: InputMode,
+    pub helm: HelmOptions,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HelmOptions {
+    pub values_files: Vec<PathBuf>,
+    pub set_values: Vec<String>,
+    pub namespace: Option<String>,
+    pub kube_version: Option<String>,
+    pub api_versions: Vec<String>,
+    pub dependency_build: bool,
+    pub release_name: Option<String>,
+}
 
 #[derive(Debug, Error)]
 pub enum KubeSaneError {
     #[error("failed to load manifests: {0}")]
     Load(String),
+    #[error("failed to render helm chart: {0}")]
+    HelmRender(String),
 }
 
 pub fn check_path(path: &Path) -> Result<Vec<Finding>, KubeSaneError> {
-    let cluster = parse::load_cluster(path).map_err(|err| KubeSaneError::Load(err.to_string()))?;
+    check_path_with_options(path, &CheckOptions::default())
+}
+
+pub fn check_path_with_options(
+    path: &Path,
+    options: &CheckOptions,
+) -> Result<Vec<Finding>, KubeSaneError> {
+    let cluster = match options.input_mode {
+        InputMode::Manifests => {
+            parse::load_cluster(path).map_err(|err| KubeSaneError::Load(err.to_string()))?
+        }
+        InputMode::Helm => {
+            let rendered = render::helm::render_chart(path, &to_helm_render_options(&options.helm))
+                .map_err(|err| KubeSaneError::HelmRender(err.to_string()))?;
+            parse::load_cluster_from_str(&rendered)
+                .map_err(|err| KubeSaneError::Load(err.to_string()))?
+        }
+        InputMode::Auto => {
+            if render::helm::is_chart_path(path) {
+                let rendered =
+                    render::helm::render_chart(path, &to_helm_render_options(&options.helm))
+                        .map_err(|err| KubeSaneError::HelmRender(err.to_string()))?;
+                parse::load_cluster_from_str(&rendered)
+                    .map_err(|err| KubeSaneError::Load(err.to_string()))?
+            } else {
+                parse::load_cluster(path).map_err(|err| KubeSaneError::Load(err.to_string()))?
+            }
+        }
+    };
+
     Ok(check_cluster(&cluster))
+}
+
+fn to_helm_render_options(options: &HelmOptions) -> HelmRenderOptions {
+    HelmRenderOptions {
+        values_files: options.values_files.clone(),
+        set_values: options.set_values.clone(),
+        namespace: options.namespace.clone(),
+        kube_version: options.kube_version.clone(),
+        api_versions: options.api_versions.clone(),
+        dependency_build: options.dependency_build,
+        release_name: options.release_name.clone(),
+    }
 }
 
 pub fn check_cluster(cluster: &Cluster) -> Vec<Finding> {
