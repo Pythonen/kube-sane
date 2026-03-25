@@ -44,6 +44,7 @@ fn helm_chart_reports_cross_resource_errors() {
             set_values: vec!["ingress.serviceName=ghost".to_string()],
             ..HelmOptions::default()
         },
+        ..CheckOptions::default()
     };
 
     let findings =

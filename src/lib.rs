@@ -24,6 +24,7 @@ pub enum InputMode {
 pub struct CheckOptions {
     pub input_mode: InputMode,
     pub helm: HelmOptions,
+    pub references: ReferenceValidationOptions,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -35,6 +36,21 @@ pub struct HelmOptions {
     pub api_versions: Vec<String>,
     pub dependency_build: bool,
     pub release_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Default)]
+pub enum MissingRefPolicy {
+    #[default]
+    Strict,
+    Warn,
+    Ignore,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ReferenceValidationOptions {
+    pub missing_ref_policy: MissingRefPolicy,
+    pub allow_missing_secrets: Vec<String>,
+    pub allow_missing_config_maps: Vec<String>,
 }
 
 #[derive(Debug, Error)]
@@ -76,7 +92,10 @@ pub fn check_path_with_options(
         }
     };
 
-    Ok(check_cluster(&cluster))
+    Ok(check_cluster_with_reference_options(
+        &cluster,
+        &options.references,
+    ))
 }
 
 fn to_helm_render_options(options: &HelmOptions) -> HelmRenderOptions {
@@ -92,14 +111,21 @@ fn to_helm_render_options(options: &HelmOptions) -> HelmRenderOptions {
 }
 
 pub fn check_cluster(cluster: &Cluster) -> Vec<Finding> {
+    check_cluster_with_reference_options(cluster, &ReferenceValidationOptions::default())
+}
+
+pub fn check_cluster_with_reference_options(
+    cluster: &Cluster,
+    options: &ReferenceValidationOptions,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
 
     findings.extend(rules::validate_service_selectors(cluster));
     findings.extend(rules::validate_ingress_backends(cluster));
     findings.extend(rules::validate_service_port_targets(cluster));
     findings.extend(rules::validate_service_account_references(cluster));
-    findings.extend(rules::validate_config_map_references(cluster));
-    findings.extend(rules::validate_secret_references(cluster));
+    findings.extend(rules::validate_config_map_references(cluster, options));
+    findings.extend(rules::validate_secret_references(cluster, options));
     findings.extend(rules::validate_probe_ports(cluster));
     findings.extend(rules::validate_namespaces(cluster));
 
@@ -123,6 +149,9 @@ mod tests {
     use crate::parse;
 
     use super::check_cluster;
+    use super::{
+        MissingRefPolicy, ReferenceValidationOptions, check_cluster_with_reference_options,
+    };
 
     #[test]
     fn flags_service_without_matching_workload() {
@@ -390,6 +419,89 @@ spec:
             findings
                 .iter()
                 .any(|finding| finding.code == "WORKLOAD_PROBE_PORT_UNMATCHED")
+        );
+    }
+
+    #[test]
+    fn warns_for_missing_secret_when_policy_warn() {
+        let yaml = r#"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: demo
+spec:
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: app
+          image: nginx
+          env:
+            - name: SECRET_VALUE
+              valueFrom:
+                secretKeyRef:
+                  name: app-secret
+                  key: value
+"#;
+
+        let cluster = parse::load_cluster_from_str(yaml).expect("cluster should parse");
+        let options = ReferenceValidationOptions {
+            missing_ref_policy: MissingRefPolicy::Warn,
+            ..ReferenceValidationOptions::default()
+        };
+        let findings = check_cluster_with_reference_options(&cluster, &options);
+
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.code == "WORKLOAD_SECRET_MISSING")
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.severity == crate::rules::Severity::Warning)
+        );
+    }
+
+    #[test]
+    fn ignores_allowlisted_missing_secret() {
+        let yaml = r#"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: demo
+spec:
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: app
+          image: nginx
+          env:
+            - name: SECRET_VALUE
+              valueFrom:
+                secretKeyRef:
+                  name: app-secret
+                  key: value
+"#;
+
+        let cluster = parse::load_cluster_from_str(yaml).expect("cluster should parse");
+        let options = ReferenceValidationOptions {
+            allow_missing_secrets: vec!["app-secret".to_string()],
+            ..ReferenceValidationOptions::default()
+        };
+        let findings = check_cluster_with_reference_options(&cluster, &options);
+
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.code == "WORKLOAD_SECRET_MISSING")
         );
     }
 }

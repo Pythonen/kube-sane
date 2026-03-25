@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::MissingRefPolicy;
+use crate::ReferenceValidationOptions;
 use crate::graph;
 use crate::model::{Cluster, ResourceRef, TargetPort};
 
@@ -218,7 +220,10 @@ pub fn validate_service_account_references(cluster: &Cluster) -> Vec<Finding> {
     findings
 }
 
-pub fn validate_config_map_references(cluster: &Cluster) -> Vec<Finding> {
+pub fn validate_config_map_references(
+    cluster: &Cluster,
+    options: &ReferenceValidationOptions,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     let graph = graph::build(cluster);
 
@@ -229,9 +234,21 @@ pub fn validate_config_map_references(cluster: &Cluster) -> Vec<Finding> {
         .collect();
 
     for edge in graph.workload_to_config_map {
+        if options
+            .allow_missing_config_maps
+            .iter()
+            .any(|item| item == &edge.config_map.name)
+        {
+            continue;
+        }
         if !known_config_maps.contains(&edge.config_map) {
+            let severity = match options.missing_ref_policy {
+                MissingRefPolicy::Strict => Severity::Error,
+                MissingRefPolicy::Warn => Severity::Warning,
+                MissingRefPolicy::Ignore => continue,
+            };
             findings.push(Finding {
-                severity: Severity::Error,
+                severity,
                 code: "WORKLOAD_CONFIGMAP_MISSING",
                 message: format!(
                     "{} references missing ConfigMap \"{}\"",
@@ -245,7 +262,10 @@ pub fn validate_config_map_references(cluster: &Cluster) -> Vec<Finding> {
     findings
 }
 
-pub fn validate_secret_references(cluster: &Cluster) -> Vec<Finding> {
+pub fn validate_secret_references(
+    cluster: &Cluster,
+    options: &ReferenceValidationOptions,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     let graph = graph::build(cluster);
 
@@ -256,9 +276,21 @@ pub fn validate_secret_references(cluster: &Cluster) -> Vec<Finding> {
         .collect();
 
     for edge in graph.workload_to_secret {
+        if options
+            .allow_missing_secrets
+            .iter()
+            .any(|item| item == &edge.secret.name)
+        {
+            continue;
+        }
         if !known_secrets.contains(&edge.secret) {
+            let severity = match options.missing_ref_policy {
+                MissingRefPolicy::Strict => Severity::Error,
+                MissingRefPolicy::Warn => Severity::Warning,
+                MissingRefPolicy::Ignore => continue,
+            };
             findings.push(Finding {
-                severity: Severity::Error,
+                severity,
                 code: "WORKLOAD_SECRET_MISSING",
                 message: format!(
                     "{} references missing Secret \"{}\"",

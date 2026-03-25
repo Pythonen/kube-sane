@@ -2,13 +2,22 @@ use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 use kube_sane::rules::Finding;
-use kube_sane::{CheckOptions, HelmOptions, InputMode};
+use kube_sane::{
+    CheckOptions, HelmOptions, InputMode, MissingRefPolicy, ReferenceValidationOptions,
+};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, ValueEnum)]
 enum InputArg {
     Auto,
     Manifests,
     Helm,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, ValueEnum)]
+enum MissingRefPolicyArg {
+    Strict,
+    Warn,
+    Ignore,
 }
 
 #[derive(Debug, Parser)]
@@ -49,6 +58,18 @@ struct Cli {
     /// Release name used for `helm template`
     #[arg(long = "helm-release-name")]
     helm_release_name: Option<String>,
+
+    /// Policy for missing Secret/ConfigMap references
+    #[arg(long = "missing-ref-policy", value_enum, default_value_t = MissingRefPolicyArg::Strict)]
+    missing_ref_policy: MissingRefPolicyArg,
+
+    /// Allow missing Secret by name (repeatable)
+    #[arg(long = "allow-missing-secret")]
+    allow_missing_secrets: Vec<String>,
+
+    /// Allow missing ConfigMap by name (repeatable)
+    #[arg(long = "allow-missing-configmap")]
+    allow_missing_config_maps: Vec<String>,
 }
 
 fn main() {
@@ -63,6 +84,11 @@ fn main() {
             api_versions: cli.api_versions,
             dependency_build: cli.helm_dependency_build,
             release_name: cli.helm_release_name,
+        },
+        references: ReferenceValidationOptions {
+            missing_ref_policy: map_missing_ref_policy(cli.missing_ref_policy),
+            allow_missing_secrets: cli.allow_missing_secrets,
+            allow_missing_config_maps: cli.allow_missing_config_maps,
         },
     };
 
@@ -85,6 +111,14 @@ fn map_input_mode(value: InputArg) -> InputMode {
         InputArg::Auto => InputMode::Auto,
         InputArg::Manifests => InputMode::Manifests,
         InputArg::Helm => InputMode::Helm,
+    }
+}
+
+fn map_missing_ref_policy(value: MissingRefPolicyArg) -> MissingRefPolicy {
+    match value {
+        MissingRefPolicyArg::Strict => MissingRefPolicy::Strict,
+        MissingRefPolicyArg::Warn => MissingRefPolicy::Warn,
+        MissingRefPolicyArg::Ignore => MissingRefPolicy::Ignore,
     }
 }
 

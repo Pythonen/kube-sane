@@ -60,3 +60,28 @@ cargo run -- ./chart-dir --input helm --helm-dependency-build
 When `--input helm` is used (or auto-detect finds a chart), `kube-sane` requires the `helm` binary on `PATH`.
 
 If missing, validation fails with an actionable render error.
+
+## Handling external Secrets and ConfigMaps
+
+Some projects intentionally reference Secrets/ConfigMaps that are created outside the rendered manifests (for example by external secret managers or platform bootstrap).
+
+Use the missing reference controls to reduce false positives:
+
+```bash
+# default behavior: missing refs are errors
+cargo run -- ./chart-dir --input helm --missing-ref-policy strict
+
+# downgrade missing Secret/ConfigMap references to warnings
+cargo run -- ./chart-dir --input helm --missing-ref-policy warn
+
+# ignore missing Secret/ConfigMap references entirely
+cargo run -- ./chart-dir --input helm --missing-ref-policy ignore
+```
+
+Allowlist specific known external resources:
+
+```bash
+cargo run -- ./chart-dir --input helm \
+  --allow-missing-secret external-db-credentials \
+  --allow-missing-configmap platform-defaults
+```
